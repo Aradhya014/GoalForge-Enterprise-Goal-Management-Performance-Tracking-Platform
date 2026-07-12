@@ -1,0 +1,29 @@
+# Node Modules
+node_modules/
+
+# Build folders
+dist/
+build/
+
+# Environment files
+.env
+.env.*
+
+# Logs
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Prisma generated files (optional)
+backend/prisma/dev.db
+
+# VS Code
+.vscode/
+
+# Cache
+.cache/
+
+# npm
+npm-debug.log*

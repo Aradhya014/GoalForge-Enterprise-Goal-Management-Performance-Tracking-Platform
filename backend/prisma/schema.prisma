@@ -1,0 +1,264 @@
+// prisma/schema.prisma
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ────────────────────────────────────────────────────────────────────
+
+enum Role {
+  EMPLOYEE
+  MANAGER
+  ADMIN
+}
+
+enum UomType {
+  MIN // Higher is better (e.g. Sales Revenue)
+  MAX // Lower is better (e.g. TAT, Cost)
+  TIMELINE // Date-based completion
+  ZERO // Zero = success (e.g. Safety incidents)
+}
+
+enum GoalStatus {
+  DRAFT
+  SUBMITTED
+  APPROVED
+  REWORK_REQUESTED
+  LOCKED
+}
+
+enum ProgressStatus {
+  NOT_STARTED
+  ON_TRACK
+  COMPLETED
+  AT_RISK
+}
+
+enum CheckinPeriod {
+  GOAL_SETTING
+  Q1
+  Q2
+  Q3
+  Q4_ANNUAL
+}
+
+enum AuditAction {
+  CREATED
+  UPDATED
+  DELETED
+  STATUS_CHANGED
+  LOCKED
+  UNLOCKED
+  SUBMITTED
+  APPROVED
+  REJECTED
+}
+
+enum NotificationType {
+  GOAL_SUBMITTED
+  GOAL_APPROVED
+  GOAL_REJECTED
+  CHECKIN_REMINDER
+  ESCALATION
+}
+
+// ─── Models ───────────────────────────────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  passwordHash String
+  role         Role     @default(EMPLOYEE)
+  department   String?
+  managerId    String?
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  // Relations
+  manager         User?            @relation("ReportsTo", fields: [managerId], references: [id])
+  directReports   User[]           @relation("ReportsTo")
+  goals           Goal[]           @relation("EmployeeGoals")
+  managedGoals    Goal[]           @relation("ManagerGoals")
+  checkinComments CheckinComment[]
+  auditLogs       AuditLog[]
+  notifications   Notification[]
+  refreshTokens   RefreshToken[]
+  sharedGoalLinks SharedGoalLink[]
+
+  @@index([managerId])
+  @@index([role])
+  @@map("users")
+}
+
+model RefreshToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("refresh_tokens")
+}
+
+model GoalCycle {
+  id           String   @id @default(cuid())
+  year         Int
+  name         String // e.g. "FY 2025-26"
+  isActive     Boolean  @default(true)
+  settingOpen  DateTime
+  settingClose DateTime
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  goals Goal[]
+
+  @@unique([year])
+  @@map("goal_cycles")
+}
+
+model Goal {
+  id           String     @id @default(cuid())
+  employeeId   String
+  managerId    String?
+  cycleId      String
+  thrustArea   String
+  title        String
+  description  String?
+  uomType      UomType
+  targetValue  Float
+  targetDate   DateTime? // For TIMELINE type
+  weightage    Float // 10–100, sum per employee = 100
+  status       GoalStatus @default(DRAFT)
+  isShared     Boolean    @default(false)
+  parentGoalId String? // If pushed from shared goal
+
+  parentGoal Goal?  @relation("GoalHierarchy", fields: [parentGoalId], references: [id])
+  childGoals Goal[] @relation("GoalHierarchy")
+
+  lockedAt  DateTime?
+  lockedBy  String?
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  // Relations
+  employee     User             @relation("EmployeeGoals", fields: [employeeId], references: [id])
+  manager      User?            @relation("ManagerGoals", fields: [managerId], references: [id])
+  cycle        GoalCycle        @relation(fields: [cycleId], references: [id])
+  achievements Achievement[]
+  auditLogs    AuditLog[]
+  sharedLinks  SharedGoalLink[]
+  deletedAt    DateTime?
+
+  @@unique([employeeId, title, cycleId])
+  @@index([employeeId])
+  @@index([cycleId])
+  @@index([status])
+  @@map("goals")
+}
+
+model SharedGoalLink {
+  id          String   @id @default(cuid())
+  goalId      String
+  recipientId String
+  weightage   Float
+  createdAt   DateTime @default(now())
+
+  goal      Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  recipient User @relation(fields: [recipientId], references: [id])
+
+  @@unique([goalId, recipientId])
+  @@map("shared_goal_links")
+}
+
+model Achievement {
+  id             String         @id @default(cuid())
+  goalId         String
+  period         CheckinPeriod
+  actualValue    Float?
+  completionDate DateTime? // For TIMELINE type
+  progressStatus ProgressStatus @default(NOT_STARTED)
+  computedScore  Float? // 0.0–1.0+ (calculated by backend)
+  notes          String?
+  submittedAt    DateTime?
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+
+  goal     Goal             @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  comments CheckinComment[]
+
+  @@unique([goalId, period])
+  @@index([goalId])
+  @@map("achievements")
+}
+
+model CheckinComment {
+  id            String   @id @default(cuid())
+  achievementId String
+  authorId      String
+  comment       String
+  createdAt     DateTime @default(now())
+
+  achievement Achievement @relation(fields: [achievementId], references: [id], onDelete: Cascade)
+  author      User        @relation(fields: [authorId], references: [id])
+
+  @@index([achievementId])
+  @@map("checkin_comments")
+}
+
+model AuditLog {
+  id         String      @id @default(cuid())
+  entityType String // "Goal" | "Achievement" | "User"
+  entityId   String
+  action     AuditAction
+  changedBy  String
+  before     Json?
+  after      Json?
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime    @default(now())
+
+  user User  @relation(fields: [changedBy], references: [id])
+  goal Goal? @relation(fields: [entityId], references: [id])
+
+  @@index([entityId])
+  @@index([changedBy])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+model EscalationRule {
+  id            String   @id @default(cuid())
+  name          String
+  triggerType   String // "GOAL_NOT_SUBMITTED" | "GOAL_NOT_APPROVED" | "CHECKIN_MISSED"
+  thresholdDays Int
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+
+  @@map("escalation_rules")
+}
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  type      NotificationType
+  title     String
+  body      String
+  isRead    Boolean          @default(false)
+  link      String?
+  createdAt DateTime         @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead])
+  @@map("notifications")
+}
